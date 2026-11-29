@@ -261,3 +261,13 @@ def test_get_replicas_with_slashed_name(rucio, mocker, requests_mock):
     response = rucio.get_replicas('SPN01', SLASHED_NAME)
 
     assert response == mock_response_json, "Invalid response"
+
+
+def test_search_did_encodes_slashes_in_scope(rucio, mocker, requests_mock):
+    mocker.patch('rucio_jupyterlab.rucio.rucio.authenticate_userpass', return_value=(MOCK_AUTH_TOKEN, 1368440583))
+
+    adapter = requests_mock.get(f"{MOCK_BASE_URL}/dids/my%2Fscope/dids/search",
+                                request_headers={'X-Rucio-Auth-Token': MOCK_AUTH_TOKEN}, text='')
+    rucio.search_did('my/scope', 'name', 'all')
+
+    assert adapter.last_request.path_url.startswith('/dids/my%2Fscope/dids/search'), "Slash in scope must be percent-encoded"

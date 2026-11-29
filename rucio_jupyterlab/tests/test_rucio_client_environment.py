@@ -8,6 +8,7 @@
 # - Muhammad Aditya Hilmy, <mhilmy@hey.com>, 2020
 
 import os
+import stat
 import pytest
 from unittest.mock import patch, mock_open
 from rucio_jupyterlab.rucio.client_environment import RucioClientEnvironment
@@ -40,6 +41,7 @@ def _make_env(rucio, tmp_path):
     instance.auth_type = 'oidc'
     instance.auth_url = 'https://rucio-auth'
     instance.tempdir = None
+    instance._saved_env = {}
     return instance
 
 
@@ -98,3 +100,29 @@ def test_enter__oidc_token_failure_fails_setup_and_cleans_up_tempdir(mocker):
 
     # Setup failure must clean up after itself rather than leaving a stale RUCIO_HOME.
     assert env.tempdir is None or not os.path.exists(env.tempdir.name)
+
+
+def test_prepare_oidc_authentication__token_file_is_owner_only(mocker, tmp_path):
+    rucio = mocker.Mock()
+    rucio._get_auth_token.return_value = 'my-oidc-token'
+    env = _make_env(rucio, tmp_path)
+    mocker.patch.dict(os.environ, {}, clear=False)
+
+    env.prepare_oidc_authentication(str(tmp_path))
+
+    mode = stat.S_IMODE(os.stat(os.path.join(str(tmp_path), 'bearer_token')).st_mode)
+    assert mode == 0o600
+
+
+def test_exit__restores_environment_variables(mocker, tmp_path):
+    env = _make_env(mocker.Mock(), tmp_path)
+    mocker.patch.dict(os.environ, {'RUCIO_HOME': '/original'}, clear=False)
+    os.environ.pop('BEARER_TOKEN_FILE', None)
+
+    env._set_env('RUCIO_HOME', '/tmp/x')
+    env._set_env('RUCIO_HOME', '/tmp/y')
+    env._set_env('BEARER_TOKEN_FILE', '/tmp/x/bearer_token')
+    env.__exit__(None, None, None)
+
+    assert os.environ['RUCIO_HOME'] == '/original'
+    assert 'BEARER_TOKEN_FILE' not in os.environ

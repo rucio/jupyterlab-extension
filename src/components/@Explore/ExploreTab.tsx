@@ -161,6 +161,8 @@ const _Explore: React.FunctionComponent = props => {
     setLoading(true);
     setSearchResult(undefined);
     setDidExpanded({});
+    measuredHeights.current.clear();
+    listRef.current?.resetAfterIndex(0);
     setError(undefined);
     const filterString = buildMetadataFilterString();
     actions

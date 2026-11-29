@@ -14,7 +14,7 @@ import logging
 import base64
 import json
 import psutil
-from rucio_jupyterlab.rucio.client_environment import RucioClientEnvironment
+from rucio_jupyterlab.rucio.client_environment import RucioClientEnvironment, OIDCTokenUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -35,10 +35,20 @@ class RucioFileDownloader:
         Returns a human-readable hint for download failures whose root cause is not
         apparent from the exception text, or None when there is nothing to add.
         """
-        name = exception.__class__.__name__
-        text = str(exception)
+        if isinstance(exception, OIDCTokenUnavailable):
+            return ("The extension could not get a valid OIDC token to hand to the download "
+                    "client, so the download was stopped before it could fall back to an "
+                    "interactive login it has no terminal to complete. Re-authenticate in the "
+                    "browsing UI (the token may have expired) and try the download again.")
 
-        if name == 'CannotAuthenticate' or 'Cannot authenticate' in text:
+        # Imported lazily, like the other rucio imports in this module. Without rucio there
+        # is nothing more to diagnose, and failing here would lose the error file.
+        try:
+            from rucio.common.exception import CannotAuthenticate, MissingDependency, NoFilesDownloaded
+        except ImportError:
+            return None
+
+        if isinstance(exception, CannotAuthenticate):
             vo = (instance_config or {}).get('vo')
             if vo:
                 # The API path authenticates without a VO, so browsing succeeds even when
@@ -47,20 +57,14 @@ class RucioFileDownloader:
                         f"client but not by the API calls used for browsing. A wrong vo therefore "
                         f"fails only here. Verify it matches the server, or remove it for single-VO Rucio.")
 
-        if name == 'MissingDependency' or 'dependency is missing' in text:
+        if isinstance(exception, MissingDependency):
             return ("A transfer library required by the storage protocol is not installed. "
                     "Download mode needs the RSE protocol backends, typically gfal2 "
                     "(conda: 'python-gfal2', RPM: 'gfal2-all gfal2-python'). Note that a "
                     "system-installed gfal2 is not visible from a virtualenv unless it was "
                     "created with --system-site-packages and the same Python version.")
 
-        if 'OIDC token' in text and ('obtain an OIDC token' in text or 'No OIDC token available' in text):
-            return ("The extension could not get a valid OIDC token to hand to the download "
-                    "client, so the download was stopped before it could fall back to an "
-                    "interactive login it has no terminal to complete. Re-authenticate in the "
-                    "browsing UI (the token may have expired) and try the download again.")
-
-        if name == 'NoFilesDownloaded' or 'none of the requested files' in text.lower():
+        if isinstance(exception, NoFilesDownloaded):
             return ("No file could be retrieved from any source. Common causes: the transfer "
                     "library for the RSE protocol is missing (see gfal2 above), or the storage "
                     "endpoint is not reachable from this host. Re-run with debug logging to see "

@@ -12,6 +12,8 @@ import os
 import json
 from unittest.mock import patch, mock_open
 import psutil
+from rucio.common.exception import CannotAuthenticate, MissingDependency, NoFilesDownloaded
+from rucio_jupyterlab.rucio.client_environment import OIDCTokenUnavailable
 from rucio_jupyterlab.rucio.download import RucioFileDownloader
 
 
@@ -133,18 +135,6 @@ def test_rucio_file_downloader_write_lockfile__should_write_pid(mocker):
 # up as a generic "no files downloaded". Both cost real debugging time, so the cause is
 # attached to the error file the UI reads.
 
-class CannotAuthenticate(Exception):
-    pass
-
-
-class MissingDependency(Exception):
-    pass
-
-
-class NoFilesDownloaded(Exception):
-    pass
-
-
 def test_diagnose_cannot_authenticate_mentions_configured_vo():
     hint = RucioFileDownloader.diagnose(CannotAuthenticate('Cannot authenticate.'), {'vo': 'escape'})
     assert hint is not None, "CannotAuthenticate with a configured vo must produce a hint"
@@ -167,12 +157,12 @@ def test_diagnose_no_files_downloaded_is_actionable():
 
 
 def test_diagnose_missing_oidc_token_is_actionable():
-    hint = RucioFileDownloader.diagnose(RuntimeError('No OIDC token available for the download client.'), {})
+    hint = RucioFileDownloader.diagnose(OIDCTokenUnavailable('No OIDC token available for the download client.'), {})
     assert hint is not None and 'OIDC' in hint, "A missing OIDC token must point at re-authenticating"
 
 
 def test_diagnose_oidc_token_error_is_actionable():
-    hint = RucioFileDownloader.diagnose(RuntimeError('Could not obtain an OIDC token for the download client: boom'), {})
+    hint = RucioFileDownloader.diagnose(OIDCTokenUnavailable('Could not obtain an OIDC token for the download client: boom'), {})
     assert hint is not None and 'OIDC' in hint, "An OIDC token retrieval failure must point at re-authenticating"
 
 
@@ -187,3 +177,14 @@ def test_write_errorfile_embeds_hint(tmp_path):
         payload = json.load(f)
     assert 'hint' in payload, "error.json must carry the hint for the UI"
     assert "vo='escape'" in payload['exception_message'], "Message shown to the user must include the hint"
+
+
+def test_diagnose_without_rucio_installed_returns_none_for_other_errors(mocker):
+    mocker.patch.dict('sys.modules', {'rucio.common.exception': None})
+    assert RucioFileDownloader.diagnose(ValueError('x'), {}) is None
+
+
+def test_diagnose_oidc_hint_does_not_need_rucio(mocker):
+    mocker.patch.dict('sys.modules', {'rucio.common.exception': None})
+    hint = RucioFileDownloader.diagnose(OIDCTokenUnavailable('No OIDC token available.'), {})
+    assert hint is not None and 'OIDC' in hint

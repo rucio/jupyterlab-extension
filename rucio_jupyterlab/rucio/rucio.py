@@ -273,7 +273,9 @@ class RucioAPI:
 
         results = self._make_rucio_request(
             'GET',
-            f'dids/{quote(scope, safe="")}/dids/search',
+            'dids',
+            scope=scope,
+            suffix='dids/search',
             params=params,
             parse_json=True,
             parse_lines=True

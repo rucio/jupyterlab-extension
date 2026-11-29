@@ -56,7 +56,7 @@ const useStyles = createUseStyles({
     extend: 'statusText',
     textOverflow: 'unset',
     overflow: 'visible',
-    whiteSpace: 'normal',
+    whiteSpace: 'pre-line',
     wordBreak: 'break-word'
   },
   clickableStatusText: {
