@@ -11,8 +11,10 @@
 import os
 import json
 from unittest.mock import patch, mock_open
+import sys
+import types
 import psutil
-from rucio.common.exception import CannotAuthenticate, MissingDependency, NoFilesDownloaded
+import pytest
 from rucio_jupyterlab.rucio.client_environment import OIDCTokenUnavailable
 from rucio_jupyterlab.rucio.download import RucioFileDownloader
 
@@ -134,6 +136,36 @@ def test_rucio_file_downloader_write_lockfile__should_write_pid(mocker):
 # download client (the API path authenticates without a VO), and a missing gfal2 shows
 # up as a generic "no files downloaded". Both cost real debugging time, so the cause is
 # attached to the error file the UI reads.
+
+try:
+    from rucio.common.exception import CannotAuthenticate, MissingDependency, NoFilesDownloaded
+    _RUCIO_INSTALLED = True
+except ImportError:
+    # rucio-clients is not a test dependency. diagnose() imports these classes from
+    # rucio.common.exception, so stand-ins are registered under that name (see fixture below).
+    _RUCIO_INSTALLED = False
+
+    class CannotAuthenticate(Exception):
+        pass
+
+    class MissingDependency(Exception):
+        pass
+
+    class NoFilesDownloaded(Exception):
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _rucio_exception_module(monkeypatch):
+    if not _RUCIO_INSTALLED:
+        module = types.ModuleType('rucio.common.exception')
+        module.CannotAuthenticate = CannotAuthenticate
+        module.MissingDependency = MissingDependency
+        module.NoFilesDownloaded = NoFilesDownloaded
+        monkeypatch.setitem(sys.modules, 'rucio', types.ModuleType('rucio'))
+        monkeypatch.setitem(sys.modules, 'rucio.common', types.ModuleType('rucio.common'))
+        monkeypatch.setitem(sys.modules, 'rucio.common.exception', module)
+
 
 def test_diagnose_cannot_authenticate_mentions_configured_vo():
     hint = RucioFileDownloader.diagnose(CannotAuthenticate('Cannot authenticate.'), {'vo': 'escape'})
