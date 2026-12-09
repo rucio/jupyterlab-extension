@@ -1,6 +1,6 @@
 {
   "name": "rucio-jupyterlab",
-  "version": "41.0.4",
+  "version": "42.0.0",
   "description": "JupyterLab extension for integrating Rucio",
   "keywords": [
     "jupyter",
