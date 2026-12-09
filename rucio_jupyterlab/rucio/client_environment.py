@@ -17,6 +17,10 @@ import subprocess
 logger = logging.getLogger(__name__)
 
 
+class OIDCTokenUnavailable(RuntimeError):
+    """The extension could not obtain an OIDC token to hand to the download client."""
+
+
 class RucioClientEnvironment:
     """
     A context manager to create a temporary, isolated environment for the Rucio client.
@@ -34,6 +38,13 @@ class RucioClientEnvironment:
         self.auth_type = self.rucio.auth_type
         self.auth_url = self.rucio.auth_url
         self.tempdir = None  # Initialize to None for robust cleanup
+        self._saved_env = {}  # key -> value before we first overwrote it (None if unset)
+
+    def _set_env(self, key, value):
+        # Remember the original value once so __exit__ can restore it: these variables
+        # would otherwise leak into the Jupyter server process and point at a deleted tempdir.
+        self._saved_env.setdefault(key, os.environ.get(key))
+        os.environ[key] = value
 
     def __enter__(self):
         try:
@@ -41,7 +52,7 @@ class RucioClientEnvironment:
             logger.debug("Created temporary directory: %s", self.tempdir.name)
 
             rucio_home = self.tempdir.name
-            os.environ['RUCIO_HOME'] = rucio_home
+            self._set_env('RUCIO_HOME', rucio_home)
             logger.info("Set RUCIO_HOME to: %s", rucio_home)
 
             config = self._get_config()
@@ -51,7 +62,7 @@ class RucioClientEnvironment:
 
             site_name = self.instance_config.get("site_name")
             if site_name:
-                os.environ['SITE_NAME'] = site_name
+                self._set_env('SITE_NAME', site_name)
                 logger.info("Set SITE_NAME to: %s", site_name)
 
             if self.auth_config:
@@ -59,6 +70,12 @@ class RucioClientEnvironment:
                     self.prepare_x509_user_authentication(rucio_home)
                 elif self.auth_type == 'x509_proxy':
                     self.prepare_x509_proxy_authentication(rucio_home)
+
+            if self.auth_type == 'oidc':
+                # oidc has no auth_config (there is nothing for the user to register: the
+                # token comes from oidc_auth/oidc_env_name/oidc_file_name), so this branch
+                # is deliberately outside the `if self.auth_config:` guard above.
+                self.prepare_oidc_authentication(rucio_home)
 
             return self.tempdir.name
         except Exception:
@@ -68,6 +85,12 @@ class RucioClientEnvironment:
             raise  # Re-raise the exception to the caller
 
     def __exit__(self, exc_type, exc_val, exc_tb):
+        for key, original in self._saved_env.items():
+            if original is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = original
+        self._saved_env.clear()
         if self.tempdir:
             self.tempdir.cleanup()
             logger.debug("Cleaned up temporary directory: %s", self.tempdir.name)
@@ -86,8 +109,8 @@ class RucioClientEnvironment:
             return  # Error is logged within the helper method
 
         # Set certificate env variables regardless of proxy generation
-        os.environ['X509_USER_CERT'] = tmp_cert_path
-        os.environ['X509_USER_KEY'] = tmp_key_path
+        self._set_env('X509_USER_CERT', tmp_cert_path)
+        self._set_env('X509_USER_KEY', tmp_key_path)
         logger.info("Set X509_USER_CERT and X509_USER_KEY.")
 
         # Generate a proxy from the temporary certificate
@@ -103,8 +126,41 @@ class RucioClientEnvironment:
         )
 
         if tmp_proxy_path:
-            os.environ['X509_USER_PROXY'] = tmp_proxy_path
+            self._set_env('X509_USER_PROXY', tmp_proxy_path)
             logger.info("Set X509_USER_PROXY to: %s", tmp_proxy_path)
+
+    def prepare_oidc_authentication(self, rucio_home):
+        """
+        The Rucio client's own OIDC login is a device-code flow that prints a URL and
+        blocks on input() for the browser-copied code - there is no terminal attached to
+        the download subprocess, so that raises EOFError instead of authenticating.
+
+        The extension already holds a valid token for this instance (the same one used
+        to authenticate API calls for browsing, see RucioAPI._get_auth_token). Handing it
+        to the subprocess via WLCG Bearer Token Discovery (BEARER_TOKEN_FILE) makes the
+        Rucio client pick it up directly and skip its interactive login entirely.
+
+        Raises if a token can't be obtained or written: falling through here would leave
+        the Rucio client to fall back to its own interactive login instead, which is
+        exactly the failure this method exists to avoid, so it must fail loudly instead.
+        """
+        try:
+            token = self.rucio._get_auth_token()
+        except Exception as e:
+            raise OIDCTokenUnavailable(f"Could not obtain an OIDC token for the download client: {e}") from e
+
+        if not token:
+            raise OIDCTokenUnavailable("No OIDC token available for the download client.")
+
+        token_file_path = os.path.join(rucio_home, 'bearer_token')
+        try:
+            fd = os.open(token_file_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, 'w') as f:
+                f.write(token)
+            self._set_env('BEARER_TOKEN_FILE', token_file_path)
+            logger.info("Set BEARER_TOKEN_FILE for OIDC download authentication.")
+        except OSError as e:
+            raise RuntimeError(f"Failed to write bearer token file at {token_file_path}: {e}") from e
 
     def prepare_x509_proxy_authentication(self, rucio_home):
         logger.info("Preparing x509 proxy authentication.")
@@ -116,7 +172,7 @@ class RucioClientEnvironment:
 
         tmp_proxy_path = self.write_proxy_certificate_file(rucio_home, proxy_path)
         if tmp_proxy_path:
-            os.environ['X509_USER_PROXY'] = tmp_proxy_path
+            self._set_env('X509_USER_PROXY', tmp_proxy_path)
             logger.info("Set X509_USER_PROXY to: %s", tmp_proxy_path)
 
     @staticmethod
